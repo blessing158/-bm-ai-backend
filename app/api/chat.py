@@ -5,6 +5,7 @@ from typing import Optional
 from uuid import uuid4, UUID
 
 import psycopg
+import json
 
 from app.config import settings
 from app.auth import get_current_user
@@ -28,6 +29,43 @@ class ChatResponse(BaseModel):
     model: str
     message: str
     status: str
+
+
+async def generate_conversation_title(history, user_message):
+
+    title_messages = [
+        {
+            "role": "system",
+            "content": (
+                "Create a concise, descriptive title for this "
+                "conversation. Identify its main topic or goal. "
+                "Return ONLY the title, without quotation marks, "
+                "explanations or punctuation at the end. "
+                "Use no more than 8 words."
+            )
+        }
+    ]
+
+    title_messages.extend(history[-10:])
+
+    title_messages.append({
+        "role": "user",
+        "content": user_message
+    })
+
+    try:
+        result = await generate_response(title_messages)
+
+        title = result.get("content", "").strip()
+        title = title.strip('"').strip("'")
+
+        if not title:
+            return "New conversation"
+
+        return title[:100]
+
+    except Exception:
+        return "New conversation"
 
 
 @router.post("/chat", response_model=ChatResponse)
@@ -83,7 +121,9 @@ async def chat(
             settings.DATABASE_URL
         ) as conn:
 
-            if not request.conversation_id:
+            is_new = not bool(request.conversation_id)
+
+            if is_new:
                 await conn.execute(
                     """
                     INSERT INTO conversations
@@ -93,7 +133,7 @@ async def chat(
                     (
                         conversation_id,
                         UUID(current_user["id"]),
-                        request.message[:200]
+                        "Generating title..."
                     )
                 )
 
@@ -180,6 +220,26 @@ async def chat(
                 )
             )
 
+            if is_new:
+                title = await generate_conversation_title(
+                    history,
+                    request.message
+                )
+
+                await conn.execute(
+                    """
+                    UPDATE conversations
+                    SET title = %s
+                    WHERE id = %s
+                    AND user_id = %s
+                    """,
+                    (
+                        title,
+                        conversation_id,
+                        UUID(current_user["id"])
+                    )
+                )
+
             await conn.execute(
                 """
                 UPDATE conversations
@@ -229,5 +289,4 @@ async def chat(
         raise HTTPException(
             status_code=500,
             detail="BM AI encountered an unexpected error."
-    )
-    
+)
