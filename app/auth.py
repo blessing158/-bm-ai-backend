@@ -1,4 +1,5 @@
 
+import os
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
@@ -33,6 +34,15 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str
+
+
+def is_master_account(user_id: str) -> bool:
+    master_id = os.getenv("MASTER_ACCOUNT_ID", "").strip()
+
+    if not master_id:
+        return False
+
+    return user_id.strip().lower() == master_id.lower()
 
 
 def create_access_token(user_id: str):
@@ -97,9 +107,12 @@ async def get_current_user(
             detail="User account not found."
         )
 
+    actual_user_id = str(user[0])
+
     return {
-        "id": str(user[0]),
-        "email": user[1]
+        "id": actual_user_id,
+        "email": user[1],
+        "is_master": is_master_account(actual_user_id)
     }
 
 
@@ -200,4 +213,5 @@ async def login(request: LoginRequest):
         "email": user[1],
         "access_token": token,
         "token_type": "bearer"
-}
+    }
+    
