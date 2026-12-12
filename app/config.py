@@ -13,6 +13,7 @@ class Settings(BaseSettings):
 
     PROVIDER_A_API_KEY: str = ""
     PROVIDER_A_BASE_URL: str = ""
+    PROVIDER_A_MODEL: str = "llama-3.3-70b-versatile"
 
     PROVIDER_B_API_KEY: str = ""
     PROVIDER_B_BASE_URL: str = ""
