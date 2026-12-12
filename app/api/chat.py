@@ -35,6 +35,100 @@ class ChatResponse(BaseModel):
     status: str
 
 
+class UsageResponse(BaseModel):
+    daily_limit: int
+    questions_used: int
+    questions_remaining: int
+    limit_reached: bool
+    reset_at: str
+
+
+def get_day_boundaries():
+    now = datetime.now(SOUTH_AFRICA)
+
+    day_start = now.replace(
+        hour=0,
+        minute=0,
+        second=0,
+        microsecond=0
+    )
+
+    next_day = day_start + timedelta(days=1)
+
+    return day_start, next_day
+
+
+async def count_daily_questions(conn, user_id):
+    day_start, next_day = get_day_boundaries()
+
+    result = await (
+        await conn.execute(
+            """
+            SELECT COUNT(*)
+            FROM messages m
+            JOIN conversations c
+            ON c.id = m.conversation_id
+            WHERE c.user_id = %s
+            AND m.role = 'user'
+            AND m.created_at >= %s
+            AND m.created_at < %s
+            """,
+            (
+                user_id,
+                day_start,
+                next_day
+            )
+        )
+    ).fetchone()
+
+    return result[0], next_day
+
+
+@router.get("/usage", response_model=UsageResponse)
+async def get_usage(
+    current_user: dict = Depends(get_current_user)
+):
+
+    try:
+        user_id = UUID(current_user["id"])
+
+        async with await psycopg.AsyncConnection.connect(
+            settings.DATABASE_URL
+        ) as conn:
+
+            questions_used, next_day = (
+                await count_daily_questions(conn, user_id)
+            )
+
+        remaining = max(
+            0,
+            DAILY_QUESTION_LIMIT - questions_used
+        )
+
+        return UsageResponse(
+            daily_limit=DAILY_QUESTION_LIMIT,
+            questions_used=questions_used,
+            questions_remaining=remaining,
+            limit_reached=remaining == 0,
+            reset_at=next_day.isoformat()
+        )
+
+    except HTTPException:
+        raise
+
+    except (ValueError, KeyError):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid user account."
+        )
+
+    except psycopg.Error:
+        raise HTTPException(
+            status_code=503,
+            detail="BM AI database operation failed."
+        )
+
+
 async def generate_conversation_title(history, user_message):
 
     title_messages = [
@@ -128,8 +222,8 @@ async def chat(
             settings.DATABASE_URL
         ) as conn:
 
-            # Lock the user's database row so simultaneous
-            # requests cannot bypass the daily limit.
+            # Lock the account row to prevent simultaneous
+            # requests from bypassing the daily limit.
             locked_user = await (
                 await conn.execute(
                     """
@@ -148,47 +242,16 @@ async def chat(
                     detail="User account not found."
                 )
 
-            # Calculate today's boundaries in South Africa.
-            now = datetime.now(SOUTH_AFRICA)
-
-            day_start = now.replace(
-                hour=0,
-                minute=0,
-                second=0,
-                microsecond=0
+            questions_used, next_day = (
+                await count_daily_questions(conn, user_id)
             )
-
-            next_day = day_start + timedelta(days=1)
-
-            # Count successful questions belonging to this user.
-            count_result = await (
-                await conn.execute(
-                    """
-                    SELECT COUNT(*)
-                    FROM messages m
-                    JOIN conversations c
-                    ON c.id = m.conversation_id
-                    WHERE c.user_id = %s
-                    AND m.role = 'user'
-                    AND m.created_at >= %s
-                    AND m.created_at < %s
-                    """,
-                    (
-                        user_id,
-                        day_start,
-                        next_day
-                    )
-                )
-            ).fetchone()
-
-            questions_used = count_result[0]
 
             if questions_used >= DAILY_QUESTION_LIMIT:
                 raise HTTPException(
                     status_code=429,
                     detail=(
                         "You have reached your daily limit "
-                        "of 10 questions. Please try again "
+                        "of 5 questions. Please try again "
                         "tomorrow."
                     )
                 )
@@ -274,10 +337,8 @@ async def chat(
                 "content": request.message
             })
 
-            # Generate the actual AI response first.
             result = await generate_response(messages)
 
-            # Save the question only after successful generation.
             await conn.execute(
                 """
                 INSERT INTO messages
@@ -363,5 +424,4 @@ async def chat(
         raise HTTPException(
             status_code=500,
             detail="BM AI encountered an unexpected error."
-        )
-        
+)
