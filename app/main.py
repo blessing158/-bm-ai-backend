@@ -2,10 +2,13 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.chat import router as chat_router
+from app.config import settings
+
 app = FastAPI(
-    title="BM AI",
+    title=settings.APP_NAME,
     description="BM.DEVELOPERS Artificial Intelligence API",
-    version="1.0.0"
+    version=settings.APP_VERSION
 )
 
 app.add_middleware(
@@ -17,13 +20,20 @@ app.add_middleware(
 )
 
 
+app.include_router(
+    chat_router,
+    prefix="/api",
+    tags=["AI Chat"]
+)
+
+
 @app.get("/")
 async def home():
     return {
-        "name": "BM AI",
+        "name": settings.APP_NAME,
         "company": "BM.DEVELOPERS",
         "status": "online",
-        "version": "1.0.0"
+        "version": settings.APP_VERSION
     }
 
 
@@ -33,4 +43,14 @@ async def health():
         "status": "healthy",
         "service": "BM AI Backend",
         "ai_engine": "initializing"
+    }
+
+
+@app.get("/api/models")
+async def models():
+    from app.intelligence.router import get_available_providers
+
+    return {
+        "providers": get_available_providers(),
+        "routing_modes": ["auto", "manual"]
 }
