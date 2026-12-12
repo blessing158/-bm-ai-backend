@@ -2,15 +2,15 @@
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import Optional
-from uuid import uuid4
+from uuid import uuid4, UUID
 
+import psycopg
+
+from app.config import settings
 from app.intelligence.router import select_provider
 from app.providers.provider_a import generate_response
 
 router = APIRouter()
-
-# Temporary conversation storage
-conversations = {}
 
 
 class ChatRequest(BaseModel):
@@ -50,18 +50,6 @@ async def chat(request: ChatRequest):
             detail="Invalid routing mode."
         )
 
-    conversation_id = request.conversation_id
-
-    if conversation_id:
-        if conversation_id not in conversations:
-            raise HTTPException(
-                status_code=404,
-                detail="Conversation not found."
-            )
-    else:
-        conversation_id = str(uuid4())
-        conversations[conversation_id] = []
-
     try:
         provider = select_provider(
             message=request.message,
@@ -74,48 +62,132 @@ async def chat(request: ChatRequest):
                 "This provider is not integrated yet."
             )
 
-        history = conversations[conversation_id]
-
-        messages = [
-            {
-                "role": "system",
-                "content": (
-                    "You are BM AI, an intelligent conversational "
-                    "assistant developed by BM.DEVELOPERS. "
-                    "Communicate naturally, clearly and helpfully. "
-                    "Remember the conversation context provided. "
-                    "Answer follow-up questions using previous messages."
+        if request.conversation_id:
+            try:
+                conversation_id = UUID(
+                    request.conversation_id
                 )
-            }
-        ]
+            except ValueError:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Invalid conversation ID."
+                )
+        else:
+            conversation_id = uuid4()
 
-        messages.extend(history[-20:])
+        async with await psycopg.AsyncConnection.connect(
+            settings.DATABASE_URL
+        ) as conn:
 
-        messages.append({
-            "role": "user",
-            "content": request.message
-        })
+            if not request.conversation_id:
+                await conn.execute(
+                    """
+                    INSERT INTO conversations (id)
+                    VALUES (%s)
+                    """,
+                    (conversation_id,)
+                )
+            else:
+                existing = await (
+                    await conn.execute(
+                        """
+                        SELECT id
+                        FROM conversations
+                        WHERE id = %s
+                        """,
+                        (conversation_id,)
+                    )
+                ).fetchone()
 
-        result = await generate_response(messages)
+                if not existing:
+                    raise HTTPException(
+                        status_code=404,
+                        detail="Conversation not found."
+                    )
 
-        history.append({
-            "role": "user",
-            "content": request.message
-        })
+            rows = await (
+                await conn.execute(
+                    """
+                    SELECT role, content
+                    FROM messages
+                    WHERE conversation_id = %s
+                    ORDER BY id DESC
+                    LIMIT 20
+                    """,
+                    (conversation_id,)
+                )
+            ).fetchall()
 
-        history.append({
-            "role": "assistant",
-            "content": result["content"]
-        })
+            history = [
+                {
+                    "role": row[0],
+                    "content": row[1]
+                }
+                for row in reversed(rows)
+            ]
+
+            messages = [
+                {
+                    "role": "system",
+                    "content": (
+                        "You are BM AI, an intelligent "
+                        "conversational assistant developed "
+                        "by BM.DEVELOPERS. Communicate "
+                        "naturally, clearly and helpfully. "
+                        "Remember the conversation context "
+                        "provided. Answer follow-up questions "
+                        "using previous messages."
+                    )
+                }
+            ]
+
+            messages.extend(history)
+
+            messages.append({
+                "role": "user",
+                "content": request.message
+            })
+
+            result = await generate_response(messages)
+
+            await conn.execute(
+                """
+                INSERT INTO messages
+                (conversation_id, role, content)
+                VALUES (%s, %s, %s), (%s, %s, %s)
+                """,
+                (
+                    conversation_id,
+                    "user",
+                    request.message,
+                    conversation_id,
+                    "assistant",
+                    result["content"]
+                )
+            )
+
+            await conn.execute(
+                """
+                UPDATE conversations
+                SET updated_at = NOW()
+                WHERE id = %s
+                """,
+                (conversation_id,)
+            )
+
+            await conn.commit()
 
         return ChatResponse(
             brand="BM AI",
-            conversation_id=conversation_id,
+            conversation_id=str(conversation_id),
             selected_provider=provider,
             model=result["model"],
             message=result["content"],
             status="success"
         )
+
+    except HTTPException:
+        raise
 
     except ValueError as error:
         raise HTTPException(
@@ -127,6 +199,12 @@ async def chat(request: ChatRequest):
         raise HTTPException(
             status_code=502,
             detail=str(error)
+        )
+
+    except psycopg.Error:
+        raise HTTPException(
+            status_code=503,
+            detail="BM AI database operation failed."
         )
 
     except Exception:
