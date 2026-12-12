@@ -1,23 +1,28 @@
-
 from typing import Optional
-
-
-AVAILABLE_PROVIDERS = {
-    "provider_a": {
-        "name": "Provider A",
-        "enabled": False,
-        "models": []
-    },
-    "provider_b": {
-        "name": "Provider B",
-        "enabled": False,
-        "models": []
-    }
-}
+from app.config import settings
 
 
 def get_available_providers():
-    return AVAILABLE_PROVIDERS
+    groq_enabled = bool(
+        settings.PROVIDER_A_API_KEY
+        and settings.PROVIDER_A_BASE_URL
+    )
+
+    return {
+        "provider_a": {
+            "name": "Groq",
+            "enabled": groq_enabled,
+            "models": (
+                [settings.PROVIDER_A_MODEL]
+                if groq_enabled else []
+            )
+        },
+        "provider_b": {
+            "name": "Provider B",
+            "enabled": False,
+            "models": []
+        }
+    }
 
 
 def select_provider(
@@ -25,19 +30,22 @@ def select_provider(
     mode: str = "auto",
     preferred_provider: Optional[str] = None
 ):
+    providers = get_available_providers()
+
     if mode == "manual":
-        if preferred_provider not in AVAILABLE_PROVIDERS:
+        if preferred_provider not in providers:
             raise ValueError("Unknown AI provider")
 
-        if not AVAILABLE_PROVIDERS[preferred_provider]["enabled"]:
+        if not providers[preferred_provider]["enabled"]:
             raise ValueError("Selected AI provider is not configured")
 
         return preferred_provider
 
-    message_length = len(message.strip())
+    if mode != "auto":
+        raise ValueError("Invalid routing mode")
 
-    if message_length > 1000:
-        return "provider_b"
+    for provider_id, details in providers.items():
+        if details["enabled"]:
+            return provider_id
 
-    return "provider_a"
-          
+    raise ValueError("No AI providers are configured")
