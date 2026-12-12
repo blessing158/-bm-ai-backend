@@ -41,6 +41,7 @@ class UsageResponse(BaseModel):
     questions_remaining: int
     limit_reached: bool
     reset_at: str
+    unlimited: bool = False
 
 
 def get_day_boundaries():
@@ -88,9 +89,11 @@ async def count_daily_questions(conn, user_id):
 async def get_usage(
     current_user: dict = Depends(get_current_user)
 ):
-
     try:
         user_id = UUID(current_user["id"])
+        is_master = bool(
+            current_user.get("is_master", False)
+        )
 
         async with await psycopg.AsyncConnection.connect(
             settings.DATABASE_URL
@@ -98,6 +101,16 @@ async def get_usage(
 
             questions_used, next_day = (
                 await count_daily_questions(conn, user_id)
+            )
+
+        if is_master:
+            return UsageResponse(
+                daily_limit=DAILY_QUESTION_LIMIT,
+                questions_used=questions_used,
+                questions_remaining=-1,
+                limit_reached=False,
+                reset_at=next_day.isoformat(),
+                unlimited=True
             )
 
         remaining = max(
@@ -110,7 +123,8 @@ async def get_usage(
             questions_used=questions_used,
             questions_remaining=remaining,
             limit_reached=remaining == 0,
-            reset_at=next_day.isoformat()
+            reset_at=next_day.isoformat(),
+            unlimited=False
         )
 
     except HTTPException:
@@ -193,6 +207,9 @@ async def chat(
     try:
 
         user_id = UUID(current_user["id"])
+        is_master = bool(
+            current_user.get("is_master", False)
+        )
 
         provider = select_provider(
             message=request.message,
@@ -246,12 +263,17 @@ async def chat(
                 await count_daily_questions(conn, user_id)
             )
 
-            if questions_used >= DAILY_QUESTION_LIMIT:
+            # Master Account has unlimited access.
+            # Ordinary accounts remain limited to 10.
+            if (
+                not is_master
+                and questions_used >= DAILY_QUESTION_LIMIT
+            ):
                 raise HTTPException(
                     status_code=429,
                     detail=(
                         "You have reached your daily limit "
-                        "of 5 questions. Please try again "
+                        "of 10 questions. Please try again "
                         "tomorrow."
                     )
                 )
@@ -424,4 +446,5 @@ async def chat(
         raise HTTPException(
             status_code=500,
             detail="BM AI encountered an unexpected error."
-)
+    )
+    
