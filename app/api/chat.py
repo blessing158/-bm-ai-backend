@@ -1,5 +1,5 @@
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from typing import Optional
 from uuid import uuid4, UUID
@@ -7,6 +7,7 @@ from uuid import uuid4, UUID
 import psycopg
 
 from app.config import settings
+from app.auth import get_current_user
 from app.intelligence.router import select_provider
 from app.providers.provider_a import generate_response
 
@@ -30,7 +31,10 @@ class ChatResponse(BaseModel):
 
 
 @router.post("/chat", response_model=ChatResponse)
-async def chat(request: ChatRequest):
+async def chat(
+    request: ChatRequest,
+    current_user: dict = Depends(get_current_user)
+):
 
     if not request.message.strip():
         raise HTTPException(
@@ -82,11 +86,17 @@ async def chat(request: ChatRequest):
             if not request.conversation_id:
                 await conn.execute(
                     """
-                    INSERT INTO conversations (id)
-                    VALUES (%s)
+                    INSERT INTO conversations
+                    (id, user_id, title)
+                    VALUES (%s, %s, %s)
                     """,
-                    (conversation_id,)
+                    (
+                        conversation_id,
+                        UUID(current_user["id"]),
+                        request.message[:200]
+                    )
                 )
+
             else:
                 existing = await (
                     await conn.execute(
@@ -94,8 +104,12 @@ async def chat(request: ChatRequest):
                         SELECT id
                         FROM conversations
                         WHERE id = %s
+                        AND user_id = %s
                         """,
-                        (conversation_id,)
+                        (
+                            conversation_id,
+                            UUID(current_user["id"])
+                        )
                     )
                 ).fetchone()
 
@@ -171,8 +185,12 @@ async def chat(request: ChatRequest):
                 UPDATE conversations
                 SET updated_at = NOW()
                 WHERE id = %s
+                AND user_id = %s
                 """,
-                (conversation_id,)
+                (
+                    conversation_id,
+                    UUID(current_user["id"])
+                )
             )
 
             await conn.commit()
@@ -211,5 +229,5 @@ async def chat(request: ChatRequest):
         raise HTTPException(
             status_code=500,
             detail="BM AI encountered an unexpected error."
-)
+    )
     
