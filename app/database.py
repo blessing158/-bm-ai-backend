@@ -25,13 +25,21 @@ async def init_db():
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS conversations (
                 id UUID PRIMARY KEY,
-                user_id UUID REFERENCES users(id)
-                    ON DELETE CASCADE,
-                title VARCHAR(200)
-                    DEFAULT 'New conversation',
                 created_at TIMESTAMPTZ DEFAULT NOW(),
                 updated_at TIMESTAMPTZ DEFAULT NOW()
             );
+        """)
+
+        await conn.execute("""
+            ALTER TABLE conversations
+            ADD COLUMN IF NOT EXISTS user_id UUID
+            REFERENCES users(id) ON DELETE CASCADE;
+        """)
+
+        await conn.execute("""
+            ALTER TABLE conversations
+            ADD COLUMN IF NOT EXISTS title VARCHAR(200)
+            DEFAULT 'New conversation';
         """)
 
         await conn.execute("""
