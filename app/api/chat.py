@@ -2,21 +2,27 @@
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import Optional
+from uuid import uuid4
 
 from app.intelligence.router import select_provider
 from app.providers.provider_a import generate_response
 
 router = APIRouter()
 
+# Temporary conversation storage
+conversations = {}
+
 
 class ChatRequest(BaseModel):
     message: str
+    conversation_id: Optional[str] = None
     mode: str = "auto"
     preferred_provider: Optional[str] = None
 
 
 class ChatResponse(BaseModel):
     brand: str
+    conversation_id: str
     selected_provider: str
     model: str
     message: str
@@ -32,11 +38,29 @@ async def chat(request: ChatRequest):
             detail="Message cannot be empty."
         )
 
+    if len(request.message) > 12000:
+        raise HTTPException(
+            status_code=400,
+            detail="Message is too long."
+        )
+
     if request.mode not in ["auto", "manual"]:
         raise HTTPException(
             status_code=400,
             detail="Invalid routing mode."
         )
+
+    conversation_id = request.conversation_id
+
+    if conversation_id:
+        if conversation_id not in conversations:
+            raise HTTPException(
+                status_code=404,
+                detail="Conversation not found."
+            )
+    else:
+        conversation_id = str(uuid4())
+        conversations[conversation_id] = []
 
     try:
         provider = select_provider(
@@ -46,26 +70,47 @@ async def chat(request: ChatRequest):
         )
 
         if provider != "provider_a":
-            raise ValueError("This provider is not integrated yet.")
+            raise ValueError(
+                "This provider is not integrated yet."
+            )
 
-        result = await generate_response([
+        history = conversations[conversation_id]
+
+        messages = [
             {
                 "role": "system",
                 "content": (
                     "You are BM AI, an intelligent conversational "
                     "assistant developed by BM.DEVELOPERS. "
                     "Communicate naturally, clearly and helpfully. "
-                    "Maintain context within the conversation provided."
+                    "Remember the conversation context provided. "
+                    "Answer follow-up questions using previous messages."
                 )
-            },
-            {
-                "role": "user",
-                "content": request.message
             }
-        ])
+        ]
+
+        messages.extend(history[-20:])
+
+        messages.append({
+            "role": "user",
+            "content": request.message
+        })
+
+        result = await generate_response(messages)
+
+        history.append({
+            "role": "user",
+            "content": request.message
+        })
+
+        history.append({
+            "role": "assistant",
+            "content": result["content"]
+        })
 
         return ChatResponse(
             brand="BM AI",
+            conversation_id=conversation_id,
             selected_provider=provider,
             model=result["model"],
             message=result["content"],
@@ -88,5 +133,5 @@ async def chat(request: ChatRequest):
         raise HTTPException(
             status_code=500,
             detail="BM AI encountered an unexpected error."
-    )
+)
     
