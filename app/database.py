@@ -14,8 +14,21 @@ async def init_db():
     ) as conn:
 
         await conn.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                id UUID PRIMARY KEY,
+                email VARCHAR(255) UNIQUE NOT NULL,
+                password_hash TEXT NOT NULL,
+                created_at TIMESTAMPTZ DEFAULT NOW()
+            );
+        """)
+
+        await conn.execute("""
             CREATE TABLE IF NOT EXISTS conversations (
                 id UUID PRIMARY KEY,
+                user_id UUID REFERENCES users(id)
+                    ON DELETE CASCADE,
+                title VARCHAR(200)
+                    DEFAULT 'New conversation',
                 created_at TIMESTAMPTZ DEFAULT NOW(),
                 updated_at TIMESTAMPTZ DEFAULT NOW()
             );
@@ -39,6 +52,13 @@ async def init_db():
             ON messages(conversation_id, id);
         """)
 
+        await conn.execute("""
+            CREATE INDEX IF NOT EXISTS
+            idx_conversations_user
+            ON conversations(user_id, updated_at DESC);
+        """)
+
         await conn.commit()
 
     return True
+        
