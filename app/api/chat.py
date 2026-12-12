@@ -3,9 +3,10 @@ from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from typing import Optional
 from uuid import uuid4, UUID
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import psycopg
-import json
 
 from app.config import settings
 from app.auth import get_current_user
@@ -13,6 +14,9 @@ from app.intelligence.router import select_provider
 from app.providers.provider_a import generate_response
 
 router = APIRouter()
+
+DAILY_QUESTION_LIMIT = 10
+SOUTH_AFRICA = ZoneInfo("Africa/Johannesburg")
 
 
 class ChatRequest(BaseModel):
@@ -93,6 +97,9 @@ async def chat(
         )
 
     try:
+
+        user_id = UUID(current_user["id"])
+
         provider = select_provider(
             message=request.message,
             mode=request.mode,
@@ -121,6 +128,71 @@ async def chat(
             settings.DATABASE_URL
         ) as conn:
 
+            # Lock the user's database row so simultaneous
+            # requests cannot bypass the daily limit.
+            locked_user = await (
+                await conn.execute(
+                    """
+                    SELECT id
+                    FROM users
+                    WHERE id = %s
+                    FOR UPDATE
+                    """,
+                    (user_id,)
+                )
+            ).fetchone()
+
+            if not locked_user:
+                raise HTTPException(
+                    status_code=401,
+                    detail="User account not found."
+                )
+
+            # Calculate today's boundaries in South Africa.
+            now = datetime.now(SOUTH_AFRICA)
+
+            day_start = now.replace(
+                hour=0,
+                minute=0,
+                second=0,
+                microsecond=0
+            )
+
+            next_day = day_start + timedelta(days=1)
+
+            # Count successful questions belonging to this user.
+            count_result = await (
+                await conn.execute(
+                    """
+                    SELECT COUNT(*)
+                    FROM messages m
+                    JOIN conversations c
+                    ON c.id = m.conversation_id
+                    WHERE c.user_id = %s
+                    AND m.role = 'user'
+                    AND m.created_at >= %s
+                    AND m.created_at < %s
+                    """,
+                    (
+                        user_id,
+                        day_start,
+                        next_day
+                    )
+                )
+            ).fetchone()
+
+            questions_used = count_result[0]
+
+            if questions_used >= DAILY_QUESTION_LIMIT:
+                raise HTTPException(
+                    status_code=429,
+                    detail=(
+                        "You have reached your daily limit "
+                        "of 10 questions. Please try again "
+                        "tomorrow."
+                    )
+                )
+
             is_new = not bool(request.conversation_id)
 
             if is_new:
@@ -132,7 +204,7 @@ async def chat(
                     """,
                     (
                         conversation_id,
-                        UUID(current_user["id"]),
+                        user_id,
                         "Generating title..."
                     )
                 )
@@ -148,7 +220,7 @@ async def chat(
                         """,
                         (
                             conversation_id,
-                            UUID(current_user["id"])
+                            user_id
                         )
                     )
                 ).fetchone()
@@ -202,8 +274,10 @@ async def chat(
                 "content": request.message
             })
 
+            # Generate the actual AI response first.
             result = await generate_response(messages)
 
+            # Save the question only after successful generation.
             await conn.execute(
                 """
                 INSERT INTO messages
@@ -236,7 +310,7 @@ async def chat(
                     (
                         title,
                         conversation_id,
-                        UUID(current_user["id"])
+                        user_id
                     )
                 )
 
@@ -249,7 +323,7 @@ async def chat(
                 """,
                 (
                     conversation_id,
-                    UUID(current_user["id"])
+                    user_id
                 )
             )
 
@@ -289,4 +363,5 @@ async def chat(
         raise HTTPException(
             status_code=500,
             detail="BM AI encountered an unexpected error."
-)
+        )
+        
